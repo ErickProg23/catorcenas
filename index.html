@@ -138,6 +138,8 @@ label{display:block;font-size:12.5px;color:var(--ink-soft);margin-bottom:6px;}
 .salary{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px;flex-wrap:wrap;}
 .salary .v{font-size:24px;font-weight:800;letter-spacing:-0.02em;}
 .salary .s{font-size:12.5px;color:var(--ink-faint);margin-top:2px;}
+.salbtns{display:flex;flex-direction:column;align-items:flex-end;gap:4px;}
+.cyrow{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:13px;padding:8px 0;border-top:1px solid var(--line);}
 
 .sheet{background:var(--surface);border:1px solid rgba(var(--accent-rgb),.35);border-radius:22px;padding:18px;margin:12px 0 22px;animation:reveal .35s var(--ease);}
 @keyframes reveal{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
@@ -659,13 +661,13 @@ function parseAmt(raw){
 
 /* ---------- Estado ---------- */
 let db=null;
-const S={ anchor:null, salaries:{}, extras:{}, debts:{}, pays:{}, exps:{}, cats:{}, sep:{}, fixed:{}, goals:{}, gmoves:{}, inbox:{}, cardmap:{}, loaded:{goals:false,gmoves:false,config:false,salaries:false,extras:false,debts:false,pays:false,exps:false,cats:false,sep:false,fixed:false} };
+const S={ anchor:null, cycles:[], salaries:{}, extras:{}, debts:{}, pays:{}, exps:{}, cats:{}, sep:{}, fixed:{}, goals:{}, gmoves:{}, inbox:{}, cardmap:{}, loaded:{goals:false,gmoves:false,config:false,salaries:false,extras:false,debts:false,pays:false,exps:false,cats:false,sep:false,fixed:false} };
 let offset=0, sheet=null, editing=null, kind='Trabajo extra';
 let tab='ingresos'; try{ const t=localStorage.getItem('cc2-tab'); if(['ingresos','gastos','deudas','separar'].includes(t)) tab=t; }catch(e){}
 
 function periodOf(d){ return CatEngine.periodOf(S,d); }
 function periodStart(k){ return CatEngine.periodStart(S,k); }
-function periodLabel(k){ const s=periodStart(k); return fmt(s)+' – '+fmt(addDays(s,13)); }
+function periodLabel(k){ const s=periodStart(k); return fmt(s)+' – '+fmt(addDays(periodStart(k+1),-1)); }
 function salaryFor(k){
   const start=iso(periodStart(k));
   const list=Object.values(S.salaries).filter(x=>x.from<=start).sort((a,b)=>b.from.localeCompare(a.from));
@@ -756,7 +758,8 @@ function renderIngresos(){
   const salaryCard='<h2 class="section">Tu sueldo</h2>'+
     '<div class="card">'+(sheet==='salary'?'<p class="empty">Editando tu sueldo…</p>':'<div class="salary"><div><div class="v">'+money(active?active.amount:0)+'</div><div class="s">por catorcena'+(active?' · desde el '+fmt(parseDate(active.from)):'')+'</div>'+
       (upcoming?'<div class="s" style="color:var(--accent-strong)">Cambia a '+money(upcoming.amount)+' desde el '+fmt(parseDate(upcoming.from))+'</div>':'')+
-      '</div><button type="button" id="salBtn">Cambiar sueldo</button></div>')+'</div>';
+      cycleNote()+
+      '</div><div class="salbtns"><button type="button" id="salBtn">Cambiar sueldo</button><button type="button" class="linkbtn" data-cyc>Cambió mi fecha de cobro</button></div></div>')+'</div>';
   m.innerHTML=
     '<div class="period"><span class="lbl">'+(isNow?'Catorcena actual':offset<0?'Catorcena pasada':'Catorcena futura')+' · '+periodLabel(k)+'</span>'+
       '<span class="nav"><button type="button" id="prev" aria-label="Catorcena anterior">‹</button>'+(isNow?'':'<button type="button" class="now" id="now">Hoy</button>')+'<button type="button" id="nextP" aria-label="Siguiente catorcena">›</button></span></div>'+
@@ -790,7 +793,37 @@ function renderIngresos(){
   wireGoals(m);
 }
 
+/* ---------- Cambio de fecha de cobro ---------- */
+function cycleNote(){
+  const cs=CatEngine.cyclesOf(S); if(!cs.length) return '';
+  const c=cs[cs.length-1];
+  return '<div class="s">Cobras cada 14 días desde el '+fmt(parseDate(c.from))+' (antes: hasta el '+fmt(parseDate(c.last))+')</div>';
+}
+function cycleSheetHtml(){
+  const kNow=periodOf(today()), cs=CatEngine.cyclesOf(S);
+  // Último cobro del ciclo viejo: la catorcena actual o una de las 2 anteriores.
+  let opts=''; for(let i=-2;i<=1;i++){ const p=iso(periodStart(kNow+i)); opts+='<option value="'+p+'"'+(i===0?' selected':'')+'>'+fmtLong(parseDate(p))+'</option>'; }
+  const def=iso(addDays(periodStart(kNow+1),7));
+  return '<section class="sheet" aria-label="Cambió mi fecha de cobro"><div class="sheet-head"><b>Cambió mi fecha de cobro</b><button type="button" class="btn-ghost" id="close">Cerrar</button></div>'+
+    '<p class="note" style="margin-top:0">Para cuando tu trabajo mueve tus días de pago (por ejemplo, un contrato nuevo). Tus catorcenas pasadas y lo que ya separaste no se mueven.</p>'+
+    '<div class="grid2"><div><label for="cyLast">Tu último cobro con las fechas de antes</label><select id="cyLast">'+opts+'</select></div>'+
+    '<div><label for="cyFrom">Tu primer cobro con las fechas nuevas</label><input id="cyFrom" type="date" value="'+def+'"></div></div>'+
+    '<p class="note" id="cyPrev"></p><p class="err" id="sheetErr" hidden></p>'+
+    '<div class="actions"><button type="button" class="btn-primary grow" id="saveCy">Guardar fechas nuevas</button></div>'+
+    (cs.length?'<div style="margin-top:14px"><label>Cambios guardados</label>'+cs.map((c,i)=>'<div class="cyrow"><span>Último cobro viejo <b>'+fmt(parseDate(c.last))+'</b> → nuevo ciclo desde <b>'+fmt(parseDate(c.from))+'</b></span><button type="button" class="linkbtn" data-cydel="'+i+'">Quitar</button></div>').join('')+'</div>':'')+
+    '</section>';
+}
+function cyclePreview(last,from){
+  if(!last||!from) return '';
+  if(from<=last) return 'El primer cobro nuevo tiene que ser después del '+fmt(parseDate(last))+'.';
+  const gap=days(parseDate(last),parseDate(from));
+  if(gap===14) return 'Así tus fechas no cambian (son 14 días). No hace falta guardar nada.';
+  const T=Object.assign({},S,{ cycles:CatEngine.cyclesOf(S).filter(c=>c.from<from).concat([{ from, last }]) });
+  const k=CatEngine.periodOf(T,parseDate(last)), seq=[0,1,2,3].map(i=>fmt(CatEngine.periodStart(T,k+i)));
+  return 'Tus cobros quedarían: <b>'+seq.join(' → ')+'</b>…  La catorcena del '+fmt(parseDate(last))+' dura '+gap+' días'+(gap>14?'; lo que vence antes del '+fmt(parseDate(from))+' sale de ese cobro.':'.');
+}
 function sheetHtml(){
+  if(sheet==='cycle') return cycleSheetHtml();
   if(sheet==='salary'){
     const kNow=periodOf(today()); let opts='';
     for(let i=-2;i<=6;i++){ const s=periodStart(kNow+i); opts+='<option value="'+iso(s)+'"'+(i===0?' selected':'')+'>'+(i===0?'Esta catorcena · ':'')+periodLabel(kNow+i)+'</option>'; }
@@ -818,12 +851,38 @@ function wire(k){
   $('nextP').onclick=()=>{ offset++; animNext=true; render(); };
   if($('now')) $('now').onclick=()=>{ offset=0; animNext=true; render(); };
   if($('addBtn')) $('addBtn').onclick=()=>{ sheet='extra'; editing=null; kind='Trabajo extra'; render(); setTimeout(()=>{ try{ $('exAmt').focus(); }catch(e){} },50); };
+  document.querySelectorAll('[data-cyc]').forEach(b=> b.onclick=()=>{ sheet='cycle'; render(); window.scrollTo({top:0,behavior:'smooth'}); });
   ['salBtn','salBtn2'].forEach(x=>{ if($(x)) $(x).onclick=()=>{ sheet='salary'; render(); window.scrollTo({top:0,behavior:'smooth'}); setTimeout(()=>{ try{ $('salAmt').focus(); }catch(e){} },50); }; });
   document.querySelectorAll('#exList .row').forEach(r=> r.onclick=()=>{ editing=r.dataset.id; kind=S.extras[editing].kind||'Otro'; sheet='extra'; render(); window.scrollTo({top:0,behavior:'smooth'}); });
   if(!sheet) return;
   $('close').onclick=()=>{ sheet=null; editing=null; render(); };
   document.querySelectorAll('.kinds button').forEach(b=> b.onclick=()=>{ kind=b.dataset.k; document.querySelectorAll('.kinds button').forEach(x=>x.setAttribute('aria-pressed', x===b)); });
   const enter=(id,btn)=>{ const el=$(id); if(el) el.addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); $(btn).click(); } }); };
+  if(sheet==='cycle'){
+    const upd=()=>{ $('cyPrev').innerHTML=cyclePreview($('cyLast').value,$('cyFrom').value); };
+    $('cyLast').onchange=upd; $('cyFrom').oninput=upd; $('cyFrom').onchange=upd; upd();
+    $('saveCy').onclick=async()=>{
+      const last=$('cyLast').value, from=$('cyFrom').value;
+      if(!from) return err('Elige la fecha de tu primer cobro nuevo.');
+      if(from<=last) return err('El primer cobro nuevo tiene que ser después del '+fmt(parseDate(last))+'.');
+      const gap=days(parseDate(last),parseDate(from));
+      if(gap===14) return err('Con esas fechas tus catorcenas no cambian. No hace falta guardar nada.');
+      if(gap>27) return err('Entre tu último cobro y el nuevo hay más de 27 días. Revisa las fechas.');
+      const cycles=CatEngine.cyclesOf(S).filter(c=>c.last<last).concat([{ from, last }]);
+      const btn=$('saveCy'); btn.disabled=true; btn.textContent='Guardando…';
+      const ok=await saved(db.doc('config/main').set({ cycles },{ merge:true }));
+      if(!ok){ btn.disabled=false; btn.textContent='Guardar fechas nuevas'; return; }
+      toast('Listo: cobras cada 14 días desde el '+fmt(parseDate(from)));
+      sheet=null; offset=0; render();
+    };
+    document.querySelectorAll('[data-cydel]').forEach(b=> b.onclick=async()=>{
+      const cs=CatEngine.cyclesOf(S), c=cs[Number(b.dataset.cydel)]; if(!c) return;
+      if(!await askConfirm({ title:'¿Quitar este cambio de fechas?', msg:'Tus catorcenas vuelven a contarse con las fechas de antes.', detail:'Último cobro viejo <b>'+fmt(parseDate(c.last))+'</b> → nuevo desde <b>'+fmt(parseDate(c.from))+'</b>', ok:'Sí, quitar' })) return;
+      const ok=await saved(db.doc('config/main').set({ cycles:cs.filter(x=>x!==c) },{ merge:true }));
+      if(ok){ toast('Cambio quitado'); sheet=null; render(); }
+    });
+    return;
+  }
   if(sheet==='salary'){
     enter('salAmt','saveSal');
     $('saveSal').onclick=async()=>{
@@ -2345,7 +2404,7 @@ function connectFirebase(){
   });
 }
 function backupData(){
-  const cols={ config:{ main:{ anchor:S.anchor, sepStart:S.sepStart } } };
+  const cols={ config:{ main:Object.assign({ anchor:S.anchor, sepStart:S.sepStart }, (S.cycles||[]).length?{ cycles:S.cycles }:{}) } };
   COLLS.forEach(c=> cols[c]=JSON.parse(JSON.stringify(S[STATE_OF[c]]||{})));
   return { app:'catorcenas-claras', version:1, exportedAt:iso(today()), collections:cols };
 }
@@ -2429,7 +2488,7 @@ async function start(){
   if(db==='wait'){ db=null; return; }
   if(!db){ setSync('off'); main().innerHTML='<section class="welcome"><h2>Sin conexión</h2><p>No se pudo conectar con tus datos. Revisa tu internet y vuelve a abrir la página.</p></section>'; return; }
   const fail=e=>{ setSync('off'); if(e && e.code==='permission-denied') toast('Firebase no te dejó leer tus datos. Revisa las reglas de seguridad (paso 4 de la guía).',true); };
-  db.doc('config/main').onSnapshot(s=>{ const c=s.exists ? (s.data()||{}) : {}; S.anchor = c.anchor||null; S.sepStart = c.sepStart||null; S.loaded.config=true; setSync('ok'); render(); }, fail);
+  db.doc('config/main').onSnapshot(s=>{ const c=s.exists ? (s.data()||{}) : {}; S.anchor = c.anchor||null; S.sepStart = c.sepStart||null; S.cycles = Array.isArray(c.cycles) ? c.cycles : []; S.loaded.config=true; setSync('ok'); render(); }, fail);
   db.collection('salaries').onSnapshot(s=>{ const n={}; s.docs.forEach(d=>n[d.id]=d.data()); S.salaries=n; S.loaded.salaries=true; render(); }, fail);
   db.collection('extras').onSnapshot(s=>{ const n={}; s.docs.forEach(d=>n[d.id]=d.data()); S.extras=n; S.loaded.extras=true; render(); }, fail);
   db.collection('debts').onSnapshot(s=>{ const n={}; s.docs.forEach(d=>n[d.id]=d.data()); S.debts=n; S.loaded.debts=true; render(); }, fail);
