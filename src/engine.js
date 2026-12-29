@@ -14,8 +14,42 @@ function parseDate(s){ const p=String(s).split('-').map(Number); return new Date
 function iso(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function addDays(d,n){ const r=new Date(d); r.setDate(r.getDate()+n); return r; }
 function days(a,b){ return Math.round((b-a)/86400000); }
-function periodOf(S,d){ return Math.floor(days(parseDate(S.anchor), d)/14); }
-function periodStart(S,k){ return addDays(parseDate(S.anchor), 14*k); }
+/* Catorcenas: cada 14 días desde S.anchor. Si cambió tu fecha de cobro (S.cycles),
+   cada cambio dice cuál fue el último cobro del ciclo anterior (last) y cuál es el
+   primero del nuevo (from). Las catorcenas de antes del cambio no se mueven; la que
+   empieza en "last" se alarga (o se acorta) hasta "from". */
+function cyclesOf(S){
+  return (Array.isArray(S.cycles)?S.cycles:[]).filter(c=>c && c.from && c.last && c.last<c.from).slice().sort((a,b)=>a.from.localeCompare(b.from));
+}
+function segments(S){
+  // Tramos [{a: inicio del ciclo, k0: índice de su primera catorcena, kEnd: índice donde termina (excl.)}]
+  const out=[]; let a=parseDate(S.anchor), k0=0;
+  cyclesOf(S).forEach(c=>{
+    const nLast=Math.floor(days(a, parseDate(c.last))/14); // índice relativo del último cobro viejo
+    if(nLast<0) return; // cambio anterior al ciclo vigente: se ignora
+    const kEnd=k0+nLast+1;
+    out.push({ a, k0, kEnd });
+    a=parseDate(c.from); k0=kEnd;
+  });
+  out.push({ a, k0, kEnd:Infinity });
+  return out;
+}
+function periodOf(S,d){
+  const sg=segments(S);
+  for(let i=0;i<sg.length;i++){
+    const g=sg[i], next=sg[i+1];
+    if(next && d>=next.a) continue;
+    const k=g.k0+Math.floor(days(g.a, d)/14);
+    return next ? Math.min(k, g.kEnd-1) : k;
+  }
+}
+function periodStart(S,k){
+  const sg=segments(S);
+  const g=sg.find(x=>k<x.kEnd) || sg[sg.length-1];
+  const first=sg[0];
+  if(k<first.k0) return addDays(first.a, 14*(k-first.k0));
+  return addDays(g.a, 14*(k-g.k0));
+}
 
 /* ---------- Deudas ---------- */
 /* Movimientos que mueven el saldo después del último "Corregir saldo":
@@ -231,7 +265,7 @@ function goalProjection(S, hoy, gid, extraFeed){
   return { byP, reach };
 }
 
-return { parseDate, iso, addDays, days, periodOf, periodStart,
+return { parseDate, iso, addDays, days, periodOf, periodStart, cyclesOf,
   debtMoves, balanceOf, snowAt, snowSrcNames,
   HORIZON, cents, lastDay, dueList, sepKey, skipKey, splitEven, sepK0, computeSep, paidOccs,
   goalList, goalBal, goalPerCatAt, goalProjection };
